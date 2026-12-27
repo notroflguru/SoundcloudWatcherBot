@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { compare, interval } from './monitor.js'
+import { utcLabel } from './links.js'
 
 export const current = (state, chat) => Object.values(state.profiles).find(p => p.chats.includes(chat))
 const count = p => Object.keys(p.tracks || {}).length
@@ -18,7 +19,7 @@ function timing(p, now) {
 
 export function status(p, now = Date.now()) {
   if (!p) return 'Пришли ссылку на профиль SoundCloud.'
-  const time = p.last ? new Date(p.last).toISOString().slice(0,16).replace('T',' ') + ' UTC' : 'ожидается'
+  const time = p.last ? utcLabel(p.last) : 'ожидается'
   return ['https://soundcloud.com/' + p.name, 'Видимых треков в лайках — ' + count(p),
     'На перепроверке — ' + Object.keys(p.pending || {}).length, 'Последняя проверка — ' + time,
     timing(p, now), p.errors ? 'Не удалось прочитать лайки. Повторю автоматически.' : ''].filter(Boolean).join('\n')

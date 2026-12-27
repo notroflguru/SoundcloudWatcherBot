@@ -115,9 +115,11 @@ test('Telegram private chat flow without real network',async t=>{
   const bot = createBot('123:fake',store)
   bot.botInfo = {id:123,is_bot:true,username:'test_bot',first_name:'Test'}
   const replies=[]
+  const entities=[]
   bot.api.config.use(async(_,method,payload)=>{
     assert.equal(method,'sendMessage')
     replies.push(payload.text)
+    entities.push(payload.entities)
     return {ok:true,result:true}
   })
   const message = text=>bot.handleUpdate({update_id:1,message:{
@@ -127,10 +129,29 @@ test('Telegram private chat flow without real network',async t=>{
   await message('/start')
   await message('Check out test on #SoundCloud\nhttps://soundcloud.com/test?ref=clipboard&p=a')
   await message('/stats')
+  const last = Date.UTC(2026, 11, 27, 23, 45, 37, 123)
+  await sync(store,current(store.read(),10),async()=>({...full,displayName:'jan?'}),never,last)
+  await message('/stats')
+  await message('soundcloud.com/test')
+  await sync(store,current(store.read(),10),async()=>({...full,displayName:'🎧 DJ'}),never,last + interval)
+  await message('/stats')
   await message('/check')
   await message('/stop')
-  assert.equal(replies.length,5)
+  assert.equal(replies.length,8)
   assert.match(replies[2],/soundcloud.com\/test/)
+  assert.match(replies[3],/^jan\?\n/)
+  assert.match(replies[4],/^jan\?\n/)
+  assert.equal(entities[2].length,1)
+  assert.deepEqual(entities[3][0], {type:'text_link',offset:0,length:4,url:'https://soundcloud.com/test'})
+  const fallback = '2026-12-27 23:45 UTC'
+  assert.deepEqual(entities[3][1], {
+    type:'date_time',offset:replies[3].indexOf(fallback),length:fallback.length,
+    unix_time:Math.floor(last / 1000), date_time_format:'dt'
+  })
+  assert.deepEqual(entities[4],entities[3])
+  assert.match(replies[5],/^🎧 DJ\n/)
+  assert.equal(entities[5][0].length, '🎧 DJ'.length)
+  assert.equal(entities[5][1].offset,replies[5].indexOf('2026-12-28 00:15 UTC'))
   assert.ok(replies.every(text => !text.includes('https://')))
   assert.equal(current(store.read(),10),undefined)
 })

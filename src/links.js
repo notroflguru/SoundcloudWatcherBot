@@ -30,16 +30,32 @@ export async function resolveProfile(input, request = fetch) {
   return direct(link)
 }
 
+export function utcLabel(ms) {
+  return new Date(ms).toISOString().slice(0,16).replace('T',' ') + ' UTC'
+}
+
 // Telegram offsets and JavaScript string indices both use UTF-16 code units.
-export function telegramText(input) {
+export function telegramText(input, profile) {
   const entities = []
   let text = ''
   let start = 0
   for (const match of input.matchAll(/https:\/\/(soundcloud\.com\/[\w-]+(?:\/[\w-]+)?)/g)) {
     text += input.slice(start, match.index)
-    entities.push({ type: 'text_link', offset: text.length, length: match[1].length, url: match[0] })
-    text += match[1]
+    const label = profile?.displayName && match[1] === 'soundcloud.com/' + profile.name
+      ? profile.displayName : match[1]
+    entities.push({ type: 'text_link', offset: text.length, length: label.length, url: match[0] })
+    text += label
     start = match.index + match[0].length
   }
-  return { text: text + input.slice(start), entities, link_preview_options: { is_disabled: true } }
+  text += input.slice(start)
+  // Keep the UTC label as a fallback for clients without date_time support.
+  const label = profile?.last && utcLabel(profile.last)
+  const offset = label ? text.lastIndexOf(label) : -1
+  if (offset > text.indexOf('\n') && offset >= 0) {
+    entities.push({
+      type: 'date_time', offset, length: label.length,
+      unix_time: Math.floor(profile.last / 1000), date_time_format: 'dt'
+    })
+  }
+  return { text, entities, link_preview_options: { is_disabled: true } }
 }

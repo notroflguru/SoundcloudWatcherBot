@@ -10,8 +10,8 @@ const help = [
   'Сохраню ID чата и сведения о видимых треках. Проверяю примерно каждые 30 минут. Если трек исчез и дважды недоступен по старой ссылке, пришлю уведомление.',
   '/stats — профиль и время до проверки\n/check — проверить раньше или узнать, сколько ждать\n/stop — удалить подписку и данные чата'
 ].join('\n\n')
-function send(api, chat, input) {
-  const { text, ...options } = telegramText(input)
+function send(api, chat, input, profile) {
+  const { text, ...options } = telegramText(input, profile)
   return api.sendMessage(chat, text, options)
 }
 
@@ -19,7 +19,10 @@ export function createBot(token, store) {
   const bot = new Bot(token)
   bot.use((ctx, next) => ctx.chat?.type === 'private' ? next() : undefined)
   bot.command(['start','help'], ctx => ctx.reply(help))
-  bot.command('stats', ctx => send(ctx.api, ctx.chat.id, status(current(store.read(),ctx.chat.id))))
+  bot.command('stats', ctx => {
+    const profile = current(store.read(), ctx.chat.id)
+    return send(ctx.api, ctx.chat.id, status(profile), profile)
+  })
   bot.command('stop', async ctx => {
     await store.change(s => detach(s, ctx.chat.id))
     await ctx.reply('Подписка отключена. Данные чата удалены.')
@@ -34,7 +37,8 @@ export function createBot(token, store) {
       return ctx.reply('Не удалось открыть короткую ссылку. Попробуй ещё раз или пришли прямую ссылку вида soundcloud.com/username.')
     }
     if (!name) return ctx.reply(help)
-    await send(ctx.api, ctx.chat.id, await store.change(s => subscribe(s,ctx.chat.id,name)))
+    const reply = await store.change(s => subscribe(s,ctx.chat.id,name))
+    await send(ctx.api, ctx.chat.id, reply, current(store.read(), ctx.chat.id))
   })
   bot.catch(err => console.error('Update failed:', err.error.name))
   return bot

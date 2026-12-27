@@ -65,7 +65,8 @@ export async function scan(name) {
       if (cursor === null) {
         if (user.likes_count > 0 && !Object.keys(tracks).length)
           throw Error('Unexpected empty collection')
-        return { id, tracks }
+        const displayName = user.username?.replace(/\s+/g, ' ').trim()
+        return { id, tracks, ...(displayName && { displayName }) }
       }
     }
   } finally {
