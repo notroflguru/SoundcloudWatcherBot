@@ -78,7 +78,43 @@ https://soundcloud.com/username?ref=clipboard&p=a&utm_source=clipboard
 4. Для тревоги нужны два подтверждения с интервалом от 30 минут. Каждый раз oEmbed должен вернуть 404, а страница трека — 404 или известную заглушку. Возвращение лайка отменяет проверку. За цикл проверяется до 20 пропавших треков на профиль.
 5. Снимки, ID чатов и очередь уведомлений сохраняются в `data/state.json` или в приватном Azure Blob. При сбое после отправки до сохранения возможен повтор сообщения.
 
-## Размещение в Azure Container Apps
+## Автодеплой на Linux VM в Azure
+
+Workflow [Test and deploy](.github/workflows/test.yml) проверяет код, сборку Docker и запуск Chromium на GitHub. После успешных проверок push в `main` или ручной запуск из `main` обновляет одну виртуальную машину. Для pull request деплой отключён. Пока переменная `AZURE_DEPLOY_ENABLED` не равна `true`, этап deploy пропускается.
+
+### Однократная настройка
+
+1. Подготовь Linux VM с Azure VM Agent, Bash, Git, flock и работающим Docker Engine. Нужен исходящий HTTPS к Azure, GitHub, Telegram, SoundCloud и источникам зависимостей. GitHub Actions не требует входящего SSH. Проверь доступность региона, стоимость диска и сети, запас памяти для сборки и Chromium.
+2. На VM создай каталог приложения и каталог данных с правами пользователя node из образа.
+
+   ```bash
+   sudo install -d -m 700 /opt/sc-monitor
+   sudo install -d -m 700 -o 1000 -g 1000 /opt/sc-monitor/data
+   ```
+
+3. Перенеси `.env` по защищённому соединению в `/opt/sc-monitor/.env` с владельцем root и правами 600. Для локального хранилища оставь `AZURE_STORAGE_CONNECTION_STRING` пустой. Перед первым запуском останови локального бота и перенеси только `data/state.json` в `/opt/sc-monitor/data/state.json` с владельцем 1000:1000 и правами 600. Для новой установки файл не нужен. Сделай резервную копию данных.
+4. Настрой [федерацию GitHub OIDC в Microsoft Entra](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-azure) с issuer `https://token.actions.githubusercontent.com` и audience `api://AzureADTokenExchange`. Ограничь [subject](https://docs.github.com/en/actions/reference/security/oidc) этим репозиторием и веткой `refs/heads/main`. Для нового формата используй `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`, для старого — `repo:OWNER/REPO:ref:refs/heads/main`.
+5. Дай удостоверению право выполнить [Run Command](https://learn.microsoft.com/azure/virtual-machines/linux/run-command) только на выбранной VM. Команды выполняются от root. Защити ветку main и ограничь доступ к изменению workflow. Токен бота и ключи виртуальной машины в GitHub не нужны.
+6. В GitHub → Settings → Secrets and variables → Actions → Variables добавь переменные репозитория.
+
+| Переменная | Значение |
+| --- | --- |
+| AZURE_CLIENT_ID | Client ID приложения или управляемого удостоверения |
+| AZURE_TENANT_ID | ID каталога Microsoft Entra |
+| AZURE_SUBSCRIPTION_ID | ID подписки Azure |
+| AZURE_RESOURCE_GROUP | Группа ресурсов VM |
+| AZURE_VM_NAME | Имя VM |
+| AZURE_DEPLOY_ENABLED | Установи `true` последней, когда VM готова |
+
+### Первый запуск и обновления
+
+Выбери Actions → Test and deploy → Run workflow → main. Проверь `/stats` и `/check`. Для последующих обновлений достаточно пуша в main.
+
+[Скрипт VM](deploy/vm.sh) скачивает публичную main и сверяет SHA с проверенным коммитом. Образ собирается на VM, пока работает предыдущая версия. При замене контейнера будет короткий перерыв. Если за 90 секунд новый контейнер не сообщит о запуске мониторинга, скрипт попытается вернуть старый. Состояние хранится вне контейнера. Откат не восстанавливает прежнее содержимое базы.
+
+Если команду прервали во время замены, проверь `sudo docker ps -a` и `sudo docker logs --tail 50 sc-monitor`. При наличии `sc-monitor-backup` следующий запуск остановится до ручной проверки. Никогда не запускай два экземпляра с одним токеном. Для отключения будущих деплоев поставь `AZURE_DEPLOY_ENABLED=false`. Работающий контейнер продолжит работу.
+
+## Альтернатива без этого workflow — Azure Container Apps
 
 Собери образ из Dockerfile и отправь в свой Azure Container Registry. Пример для PowerShell с уже созданным ACR, запущенным Docker и авторизованным Azure CLI
 
