@@ -26,9 +26,11 @@ export function status(p, now = Date.now()) {
 }
 
 export function detach(state, chat) {
+  if (state.devTest?.chat === chat) delete state.devTest
   state.queue = state.queue.filter(m => m.chat !== chat)
   const p = current(state, chat)
   if (!p) return
+  if (p.recheckBy === chat) delete p.recheckBy
   p.chats = p.chats.filter(c => c !== chat)
   if (!p.chats.length) delete state.profiles[p.name]
 }
@@ -54,14 +56,21 @@ export function schedule(state, chat, now) {
     duration(interval) + ' после запуска этой проверки.'
 }
 
-function notify(state, p, text) {
+export function notify(state, p, text) {
   for (const chat of p.chats) state.queue.push({ chat, text, key: randomUUID(), due: 0 })
 }
 
-export async function sync(store, p, scan, check, now = Date.now()) {
+export function missingMessage(t) {
+  return '⚠️ Трек исчез из лайков и дважды не открылся по прежней ссылке.\n\n' +
+    (t.artist + ' — ' + t.title).slice(0,600) + '\n' + t.url + '\n\nПричина неизвестна. Возможно, изменился адрес.'
+}
+
+export async function sync(store, p, scan, check, now = Date.now(), dev = null) {
+  const requestedBy = p.recheckBy
+  const force = dev && requestedBy === dev.id && p.chats.includes(dev.id)
   let result
   try {
-    result = await compare(p, await scan(p.name), now, check)
+    result = await compare(p, await scan(p.name), now, check, force ? 0 : interval)
   } catch (err) {
     console.warn('Scan failed:', err.name)
   }
@@ -69,7 +78,9 @@ export async function sync(store, p, scan, check, now = Date.now()) {
     const live = state.profiles[p.name]
     if (live?.key !== p.key) return
     live.attempt = now
-    live.due = now + interval
+    // Keep requests received while a regular scan was running.
+    if (live.recheckBy === requestedBy) delete live.recheckBy
+    live.due = live.recheckBy ? 0 : now + interval
     if (!result) {
       live.errors = (live.errors || 0) + 1
       if (!live.last && live.errors >= 3) {
@@ -84,10 +95,7 @@ export async function sync(store, p, scan, check, now = Date.now()) {
     const { alerts, ...snapshot } = result
     Object.assign(live, snapshot, { last: now, errors: 0 })
     if (!p.last) notify(state, live, 'Слежу за лайками. В первом списке ' + count(live) + ' треков. Плейлисты исключены.')
-    for (const t of alerts) {
-      notify(state, live, '⚠️ Трек исчез из лайков и дважды не открылся по прежней ссылке.\n\n' +
-        (t.artist + ' — ' + t.title).slice(0,600) + '\n' + t.url + '\n\nПричина неизвестна. Возможно, изменился адрес.')
-    }
+    for (const t of alerts) notify(state, live, missingMessage(t))
   })
 }
 

@@ -1,6 +1,6 @@
 export const interval = 30 * 60_000
 
-export async function compare(previous, snapshot, now, check) {
+export async function compare(previous, snapshot, now, check, confirmation = interval) {
   if (previous?.id && previous.id !== snapshot.id) throw Error('Profile identity changed')
   const old = previous?.tracks ?? {}
   const candidates = { ...previous?.pending }
@@ -16,7 +16,7 @@ export async function compare(previous, snapshot, now, check) {
   let budget = 20
   for (const urn of lost) {
     const item = candidates[urn]
-    if ((item.since != null && now - item.since < interval) || budget <= 0) {
+    if ((item.since != null && now - item.since < confirmation) || budget <= 0) {
       pending[urn] = item
       continue
     }

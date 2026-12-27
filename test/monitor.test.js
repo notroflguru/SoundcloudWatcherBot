@@ -153,7 +153,7 @@ test('Telegram private chat flow without real network',async t=>{
   assert.equal(entities[5][0].length, '🎧 DJ'.length)
   assert.equal(entities[5][1].offset,replies[5].indexOf('2026-12-28 00:15 UTC'))
   assert.ok(replies.every(text => !text.includes('https://')))
-  assert.equal(current(store.read(),10),undefined)
+  assert.equal(current(store.read(),10).name,'test')
 })
 test('cancellation during an active scan never recreates a subscription',async t=>{
   const store = await openStore(null,await temp(t))
