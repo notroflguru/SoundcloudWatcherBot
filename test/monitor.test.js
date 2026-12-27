@@ -1,0 +1,158 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { profileName, availability, readPage } from '../src/soundcloud.js'
+import { compare, interval } from '../src/monitor.js'
+import { createBot } from '../src/bot.js'
+import { openStore } from '../src/store.js'
+import { current, deliver, detach, schedule, status, subscribe, sync } from '../src/service.js'
+
+test('check shows both countdowns until the exact cooldown boundary', () => {
+  const attempt = 1000000
+  const p = { chats:[1], name:'test', attempt, due:attempt + interval }
+  const state = { profiles:{test:p} }
+  const reply = schedule(state,1,attempt + 123456)
+  assert.match(reply,/27 мин 57 с/)
+  assert.match(reply,/2 мин 57 с/)
+  assert.match(schedule(state,1,attempt + 299999),/0 мин 01 с/)
+  assert.match(status(p,attempt + 300000),/25 мин 00 с/)
+  assert.equal(p.due,attempt + interval)
+  assert.match(schedule(state,1,attempt + 300000),/30 мин 00 с/)
+  assert.equal(p.due,0)
+  assert.match(schedule(state,1,attempt + 300001),/уже в очереди/)
+})
+
+const track = { title:'X', artist:'A', url:'https://soundcloud.com/test/song' }
+const full = { id:'12', tracks:{ one:track } }
+const empty = { id:'12', tracks:{} }
+const missing = async () => 'missing'
+const never = () => assert.fail('Unexpected probe')
+
+test('accepts profiles only', () => {
+  assert.equal(profileName('https://m.soundcloud.com/Test-1/likes?x=z'),'test-1')
+  for (const bad of ['https://soundcloud.com.evil/a','soundcloud.com/a/sets/b','https://127.0.0.1/a','soundcloud.com/../x','soundcloud.com/a/song'])
+    assert.equal(profileName(bad),undefined)
+})
+test('pagination excludes playlists and fails closed on unknown formats', () => {
+  const tracks = {}
+  const item = {track:{urn:'soundcloud:tracks:1',title:'X',permalink_url:track.url}}
+  const page = {collection:[item,{playlist:{}}],next_href:null}
+  assert.equal(readPage(page, tracks),null)
+  assert.equal(Object.keys(tracks).length,1)
+  assert.throws(()=>readPage(page,tracks))
+  assert.throws(()=>readPage({collection:[]},{}))
+  assert.throws(()=>readPage({collection:[{}],next_href:null},{}))
+})
+test('initial snapshot and rename do not alert',async()=>{
+  const first = await compare(null,full,1,never)
+  const renamed = await compare(first,{id:'12',tracks:{one:{...track,title:'renamed'}}},2,never)
+  assert.deepEqual(renamed.alerts,[])
+  await assert.rejects(compare(first,{...empty,id:'13'},2,never))
+})
+test('manual unlike of a reachable track is silent',async()=>{
+  const result = await compare(full,empty,1,async()=> 'available')
+  assert.deepEqual(result.pending,{})
+  assert.deepEqual(result.alerts,[])
+})
+test('two separated missing checks, only one alert',async()=>{
+  const a = await compare(full,empty,1,missing)
+  const b = await compare(a,empty,100,never)
+  assert.deepEqual(b.alerts,[])
+  const c = await compare(b,empty,1+interval,missing)
+  assert.deepEqual(c.alerts,[track])
+  assert.deepEqual((await compare(c,empty,1+2*interval,never)).alerts,[])
+})
+test('transient errors and reliking do not alert',async()=>{
+  const a = await compare(full,empty,1,missing)
+  const b = await compare(a,empty,1+interval,async()=> 'unknown')
+  assert.deepEqual(b.alerts,[])
+  const c = await compare(b,full,2+interval,never)
+  assert.deepEqual(c.pending,{})
+})
+test('mass disappearance waits for another scan',async()=>{
+  const previous = {id:'12',tracks:Object.fromEntries(Array.from({length:10},(_,i)=>[i,track]))}
+  const a = await compare(previous,empty,1,never)
+  assert.equal(a.mass,true)
+  assert.deepEqual((await compare(a,previous,interval,never)).pending,{})
+})
+test('oEmbed must agree with the track page, errors stay unknown',async()=>{
+  const probe = (...responses) => availability(track, async()=>responses.shift())
+  const res = (status,text='') => new Response(text,{status})
+  assert.equal(await probe(res(429)),'unknown')
+  assert.equal(await probe(res(404),res(200,'captcha')),'unknown')
+  assert.equal(await probe(res(404),res(200,'"hydratable":"sound"')),'available')
+  assert.equal(await probe(res(404),res(404)),'missing')
+  assert.equal(await probe(res(200,'{"provider_name":"SoundCloud"}')),'available')
+})
+async function temp(t) {
+  const dir = await mkdtemp(join(tmpdir(),'likes-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  return dir
+}
+test('shared profile, incomplete scan, persistent queue, retry and deletion',async t=>{
+  const dir = await temp(t)
+  let store = await openStore(null,dir)
+  await Promise.all([1,2].map(chat=>store.change(s=>subscribe(s,chat,'test'))))
+  assert.equal(Object.keys(store.read().profiles).length,1)
+  await sync(store,current(store.read(),1),async()=>full,never,100)
+  store = await openStore(null,dir)
+  assert.equal(store.read().queue.length,2)
+  await sync(store,current(store.read(),1),async()=>{throw Error('network')},never,200)
+  assert.deepEqual(current(store.read(),1).tracks,full.tracks)
+  await store.change(s=>detach(s,1))
+  assert.equal(store.read().queue.length,2)
+  await deliver(store,async()=>{throw Error('retry')},100)
+  assert.equal(store.read().queue.length,2)
+  await deliver(store,async()=>{},200)
+  assert.equal(store.read().queue.length,1)
+  await deliver(store,async()=>{throw {error_code:403}},80000)
+  assert.deepEqual(store.read(),{profiles:{},queue:[]})
+})
+test('Telegram private chat flow without real network',async t=>{
+  const store = await openStore(null,await temp(t))
+  const bot = createBot('123:fake',store)
+  bot.botInfo = {id:123,is_bot:true,username:'test_bot',first_name:'Test'}
+  const replies=[]
+  bot.api.config.use(async(_,method,payload)=>{
+    assert.equal(method,'sendMessage')
+    replies.push(payload.text)
+    return {ok:true,result:true}
+  })
+  const message = text=>bot.handleUpdate({update_id:1,message:{
+    message_id:1,date:1,chat:{type:'private',id:10},from:{id:10},text,
+    entities:text.startsWith('/')?[{type:'bot_command',offset:0,length:text.length}]:[]
+  }})
+  await message('/start')
+  await message('Check out test on #SoundCloud\nhttps://soundcloud.com/test?ref=clipboard&p=a')
+  await message('/stats')
+  await message('/check')
+  await message('/stop')
+  assert.equal(replies.length,5)
+  assert.match(replies[2],/soundcloud.com\/test/)
+  assert.ok(replies.every(text => !text.includes('https://')))
+  assert.equal(current(store.read(),10),undefined)
+})
+test('cancellation during an active scan never recreates a subscription',async t=>{
+  const store = await openStore(null,await temp(t))
+  await store.change(s=>subscribe(s,1,'test'))
+  await sync(store,current(store.read(),1),async()=>{
+    await store.change(s=>detach(s,1))
+    return full
+  },never)
+  assert.deepEqual(store.read(),{profiles:{},queue:[]})
+})
+test('confirmed disappearance reaches the subscriber once across restarts',async t=>{
+  const dir = await temp(t)
+  let store = await openStore(null,dir)
+  await store.change(s=>subscribe(s,1,'test'))
+  await sync(store,current(store.read(),1),async()=>full,never,100)
+  await deliver(store,async()=>{})
+  for (const i of [1,2,3]) {
+    store = await openStore(null,dir)
+    await sync(store,current(store.read(),1),async()=>empty,missing,100+i*interval)
+  }
+  assert.equal(store.read().queue.length,1)
+  assert.ok(store.read().queue[0].text.includes(track.url))
+})
