@@ -1,6 +1,31 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveProfile, telegramText } from '../src/links.js'
+import { resolveProfile, telegramText, telegramPages } from '../src/links.js'
+import { status } from '../src/service.js'
+
+test('stats links pending tracks by artist and title and keeps local time formatting', () => {
+  const profile = {name:'user',displayName:'🎧 jan?',last:123456,due:0,pending:{
+    a:{track:{artist:'Павел',title:'Rain 🎵',url:'https://soundcloud.com/test/rain'}},
+    b:{track:{artist:'',title:'Mix & More',url:'https://soundcloud.com/test/mix'}}
+  }}
+  const [page] = [...telegramPages(status(profile),profile)]
+  assert.ok(page.text.includes('На перепроверке — 2\n• Павел — Rain 🎵\n• Неизвестный исполнитель — Mix & More\n'))
+  const labels = page.entities.map(e=>page.text.slice(e.offset,e.offset+e.length))
+  assert.deepEqual(labels,['🎧 jan?','Павел — Rain 🎵','Неизвестный исполнитель — Mix & More','1970-01-01 00:02 UTC'])
+  assert.equal(page.entities[1].url,profile.pending.a.track.url)
+  assert.equal(page.entities[2].url,profile.pending.b.track.url)
+})
+
+test('stats splits long queues without dropping or breaking links',()=>{
+  const profile = {name:'user',due:0,pending:{}}
+  for(let i=0;i<220;i++) profile.pending[i]={track:{
+    artist:'DJ', title:'🎶'.repeat(i<100?1:40)+i, url:'https://soundcloud.com/dj/song-'+i
+  }}
+  const pages = [...telegramPages(status(profile),profile)]
+  assert.ok(pages.every(p=>p.text.length<=4096 && p.entities.length<=95))
+  const labels = pages.flatMap(p=>p.entities.map(e=>p.text.slice(e.offset,e.offset+e.length)))
+  assert.deepEqual(labels.slice(1),Object.values(profile.pending).map(({track})=>'DJ — '+track.title))
+})
 
 test('mobile share messages, tracking parameters and Markdown', async () => {
   const link = 'https://soundcloud.com/example-123?ref=clipboard&p=a&si=test&utm_source=clipboard'

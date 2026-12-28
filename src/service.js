@@ -20,8 +20,11 @@ function timing(p, now) {
 export function status(p, now = Date.now()) {
   if (!p) return 'Пришли ссылку на профиль SoundCloud.'
   const time = p.last ? utcLabel(p.last) : 'ожидается'
+  const pending = Object.values(p.pending || {})
   return ['https://soundcloud.com/' + p.name, 'Видимых треков в лайках — ' + count(p),
-    'На перепроверке — ' + Object.keys(p.pending || {}).length, 'Последняя проверка — ' + time,
+    'На перепроверке — ' + pending.length,
+    ...pending.map(({ track }) => '• ' + track.url),
+    'Последняя проверка — ' + time,
     timing(p, now), p.errors ? 'Не удалось прочитать лайки. Повторю автоматически.' : ''].filter(Boolean).join('\n')
 }
 

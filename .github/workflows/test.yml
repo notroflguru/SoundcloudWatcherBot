@@ -1,4 +1,4 @@
-name: Test and deploy
+name: Test and publish VPS image
 on:
   push:
   pull_request:
@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   test:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -18,12 +19,29 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm test
-      - run: bash -n deploy/vm.sh && bash test/deploy.sh
+      - run: bash -n deploy/vps.sh && bash test/deploy.sh
+      - run: python3 -B -m unittest discover -s test -p 'test_*.py'
+  image:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    concurrency:
+      group: vps-image-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Build image and launch Chromium offline
         run: |
-          docker build -t sc-monitor:ci .
-          docker run --rm --init --network none sc-monitor:ci node --input-type=module -e '
+          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "sc-vps:$GITHUB_SHA" .
+          docker run --rm --init --network none --memory 512m --pids-limit 160 --shm-size 128m "sc-vps:$GITHUB_SHA" node --input-type=module -e '
             import { chromium } from "playwright-core"
+            import { existsSync } from "node:fs"
+            if (existsSync(".env") || existsSync("data/state.json") || process.env.BOT_TOKEN) throw Error("Unexpected production data")
             import "./src/bot.js"
             const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
             try {
@@ -32,43 +50,22 @@ jobs:
               if (await page.title() !== "ready") throw Error("Chromium failed")
             } finally { await browser.close() }
           '
-
-  deploy:
-    needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AZURE_DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    concurrency:
-      group: azure-production
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Update Linux VM
+      - name: Publish the tested image to the rolling prerelease
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
-          GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
-          VM: ${{ vars.AZURE_VM_NAME }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$GITHUB_REPOSITORY" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
-          script=$(printf "exec /bin/bash -s -- '%s' '%s' <<'SCRIPT'\n%s\nSCRIPT" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$(cat deploy/vm.sh)")
-          output=$(az vm run-command invoke -g "${GROUP:?}" -n "${VM:?}" --command-id RunShellScript \
-            --scripts "$script" --query 'value[].message' -o tsv --only-show-errors)
-          if grep -Fq "DEPLOY_OK $GITHUB_SHA" <<< "$output"; then
-            echo "Deployed $GITHUB_SHA"
-          elif grep -Fq "SUPERSEDED $GITHUB_SHA" <<< "$output"; then
-            echo "A newer commit is already on main"
-          else
-            echo "::error::VM did not confirm startup. Check Azure Run Command and Docker on the VM."
-            exit 1
+          asset="sc-vps-$GITHUB_SHA.tar.gz"
+          docker save "sc-vps:$GITHUB_SHA" | gzip -1 > "$asset"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]] || exit 0
+          if ! gh release view vps-latest >/dev/null 2>&1; then
+            gh release create vps-latest --target "$GITHUB_SHA" --prerelease --title "VPS container" \
+              --notes "Rolling linux/amd64 Docker image. The asset name includes the exact main commit. Source archives refer to the initial tag."
           fi
+          gh release upload vps-latest "$asset" --clobber
+          gh release view vps-latest --json assets --jq '.assets[].name' | while read -r old; do
+            if [[ "$old" =~ ^sc-vps-[0-9a-f]{40}\.tar\.gz$ && "$old" != "$asset" ]]; then
+              gh release delete-asset vps-latest "$old" --yes
+            fi
+          done

@@ -37,12 +37,17 @@ export function utcLabel(ms) {
 // Telegram offsets and JavaScript string indices both use UTF-16 code units.
 export function telegramText(input, profile) {
   const entities = []
+  const labels = new Map()
+  if (profile?.displayName) labels.set('https://soundcloud.com/' + profile.name, profile.displayName)
+  for (const { track } of Object.values(profile?.pending || {})) {
+    const artist = track.artist?.trim() || 'Неизвестный исполнитель'
+    labels.set(track.url, (artist + ' — ' + track.title).replace(/\s+/g, ' ').trim())
+  }
   let text = ''
   let start = 0
   for (const match of input.matchAll(/https:\/\/(soundcloud\.com\/[\w-]+(?:\/[\w-]+)?)/g)) {
     text += input.slice(start, match.index)
-    const label = profile?.displayName && match[1] === 'soundcloud.com/' + profile.name
-      ? profile.displayName : match[1]
+    const label = labels.get(match[0]) || match[1]
     entities.push({ type: 'text_link', offset: text.length, length: label.length, url: match[0] })
     text += label
     start = match.index + match[0].length
@@ -58,4 +63,23 @@ export function telegramText(input, profile) {
     })
   }
   return { text, entities, link_preview_options: { is_disabled: true } }
+}
+
+// Keep each track on one line and rebase entity offsets for long queues.
+export function* telegramPages(input, profile) {
+  const { text, entities, link_preview_options } = telegramText(input, profile)
+  let start = 0
+  let index = 0
+  while (start < text.length) {
+    const limit = Math.min(start + 4096, entities[index + 95]?.offset ?? text.length)
+    const end = limit === text.length ? limit : text.lastIndexOf('\n', limit)
+    if (end <= start) throw Error('Telegram line too long')
+    const page = []
+    while (entities[index]?.offset < end) {
+      const entity = entities[index++]
+      page.push({ ...entity, offset: entity.offset - start })
+    }
+    yield { text: text.slice(start, end), entities: page, link_preview_options }
+    start = end + 1
+  }
 }

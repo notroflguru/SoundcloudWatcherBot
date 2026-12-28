@@ -1,0 +1,14 @@
+[Unit]
+Description=Check for a tested SoundCloud bot release
+After=network-online.target docker.service
+ConditionPathExists=/opt/sc-vps/deploy/pull.py
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/sc-vps/deploy/pull.py
+TimeoutStartSec=30min
+Nice=15
+CPUQuota=30%
+MemoryMax=192M
+IOSchedulingClass=idle
+UMask=0077

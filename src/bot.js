@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { openStore } from './store.js'
 import { cleanDev, devConfig, devHelp, installDev, isAdmin, runTestStep } from './dev.js'
 import { availability, scan } from './soundcloud.js'
-import { resolveProfile, telegramText } from './links.js'
+import { resolveProfile, telegramPages } from './links.js'
 import { current, deliver, schedule, status, subscribe, sync } from './service.js'
 import { installStop } from './stop.js'
 
@@ -19,9 +19,10 @@ const intro = [
   'Сохраню ID чата и сведения о видимых треках. Проверяю примерно каждые 30 минут. Если трек исчез и дважды недоступен по старой ссылке, пришлю уведомление.',
   help
 ].join('\n\n')
-function send(api, chat, input, profile) {
-  const { text, ...options } = telegramText(input, profile)
-  return api.sendMessage(chat, text, options)
+async function send(api, chat, input, profile) {
+  for (const { text, ...options } of telegramPages(input, profile)) {
+    await api.sendMessage(chat, text, options)
+  }
 }
 
 export function createBot(token, store, dev = null) {
