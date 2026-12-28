@@ -19,6 +19,12 @@ class ReleaseTest(unittest.TestCase):
                     entry = tarfile.TarInfo('manifest.json')
                     entry.size = len(body)
                     archive.addfile(entry, io.BytesIO(body))
+                    annotations = {'io.containerd.image.name': 'docker.io/library/' + image,
+                                   'org.opencontainers.image.ref.name': image.split(':')[1]}
+                    index = json.dumps({'manifests': [{'annotations': annotations}]}).encode()
+                    entry = tarfile.TarInfo('index.json')
+                    entry.size = len(index)
+                    archive.addfile(entry, io.BytesIO(index))
                 digest = 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
                 if tag == image:
                     verify(path, digest, image)

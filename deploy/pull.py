@@ -53,9 +53,12 @@ def verify(path, digest, image):
                     raise ValueError('Unexpected repository')
             else:
                 for descriptor in data['manifests']:
-                    for key, value in descriptor.get('annotations', {}).items():
-                        if key in ('io.containerd.image.name', 'org.opencontainers.image.ref.name') and value not in allowed:
-                            raise ValueError('Unexpected OCI tag')
+                    annotations = descriptor.get('annotations', {})
+                    if annotations.get('io.containerd.image.name', image) not in allowed:
+                        raise ValueError('Unexpected containerd name')
+                    # Docker 29 stores the repository separately from the short OCI tag.
+                    if annotations.get('org.opencontainers.image.ref.name', image) not in allowed | {image.split(':')[1]}:
+                        raise ValueError('Unexpected OCI tag')
     if 'manifest.json' not in seen:
         raise ValueError('Missing Docker manifest')
 
