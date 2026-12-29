@@ -19,13 +19,13 @@ function timing(p, now) {
 
 export function status(p, now = Date.now()) {
   if (!p) return 'Пришли ссылку на профиль SoundCloud.'
-  const time = p.last ? utcLabel(p.last) : 'ожидается'
+  const time = p.last ? utcLabel(p.last) : 'ещё не было'
   const pending = Object.values(p.pending || {})
   return ['https://soundcloud.com/' + p.name, 'Видимых треков в лайках — ' + count(p),
     'На перепроверке — ' + pending.length,
     ...pending.map(({ track }) => '• ' + track.url),
-    'Последняя проверка — ' + time,
-    timing(p, now), p.errors ? 'Не удалось прочитать лайки. Повторю автоматически.' : ''].filter(Boolean).join('\n')
+    'Последняя успешная проверка — ' + time,
+    timing(p, now)].join('\n')
 }
 
 export function detach(state, chat) {
@@ -92,7 +92,7 @@ export async function sync(store, p, scan, check, now = Date.now(), dev = null) 
         notify(state, { chats }, 'Три попытки загрузить профиль не удались. Подписка отменена. Проверь ссылку и отправь её заново.')
         return
       }
-      if (live.errors === 1) notify(state, live, 'Не удалось получить полный список лайков. Проверь ссылку в /stats. Повторю через 30 минут. Чтобы отключить профиль, отправь /stop.')
+      if (live.errors === 3) notify(state, live, 'Три раза подряд не удалось загрузить полный список лайков. Сохранил предыдущий список и продолжу проверять автоматически.')
       return
     }
     const { alerts, ...snapshot } = result

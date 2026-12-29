@@ -91,6 +91,40 @@ async function temp(t) {
   t.after(()=>rm(dir,{recursive:true,force:true}))
   return dir
 }
+test('only the third consecutive failure alerts and stats retain the last success',async t=>{
+  const store = await openStore(null,await temp(t))
+  await store.change(s=>subscribe(s,1,'test'))
+  const profile = ()=>current(store.read(),1)
+  const fail = async()=>{ throw Error('network') }
+  const run = (i,scan=fail)=>sync(store,profile(),scan,never,i*interval)
+  assert.match(status(profile()),/Последняя успешная проверка — ещё не было/)
+  await run(1,async()=>full)
+  await deliver(store,async()=>{})
+  for (const i of [2,3,4,5]) {
+    await run(i)
+    assert.equal(store.read().queue.length,i<4 ? 0 : 1)
+    assert.match(status(profile()),/Последняя успешная проверка — 1970-01-01 00:30 UTC/)
+    assert.doesNotMatch(status(profile()),/Не удалось/)
+  }
+  assert.match(store.read().queue[0].text,/Три раза подряд/)
+  await run(6,async()=>full)
+  assert.equal(profile().last,6*interval)
+  assert.equal(profile().errors,0)
+  for (const i of [7,8,9]) {
+    await run(i)
+    assert.equal(store.read().queue.length,i<9 ? 1 : 2)
+  }
+})
+test('a new profile sends only the cancellation notice on the third failure',async t=>{
+  const store = await openStore(null,await temp(t))
+  await store.change(s=>subscribe(s,1,'test'))
+  for (const i of [1,2,3]) {
+    await sync(store,current(store.read(),1),async()=>{throw Error('network')},never,i*interval)
+    assert.equal(store.read().queue.length,i<3 ? 0 : 1)
+  }
+  assert.equal(current(store.read(),1),undefined)
+  assert.match(store.read().queue[0].text,/Подписка отменена/)
+})
 test('shared profile, incomplete scan, persistent queue, retry and deletion',async t=>{
   const dir = await temp(t)
   let store = await openStore(null,dir)
@@ -99,7 +133,8 @@ test('shared profile, incomplete scan, persistent queue, retry and deletion',asy
   await sync(store,current(store.read(),1),async()=>full,never,100)
   store = await openStore(null,dir)
   assert.equal(store.read().queue.length,2)
-  await sync(store,current(store.read(),1),async()=>{throw Error('network')},never,200)
+  for (const time of [200,300,400])
+    await sync(store,current(store.read(),1),async()=>{throw Error('network')},never,time)
   assert.deepEqual(current(store.read(),1).tracks,full.tracks)
   await store.change(s=>detach(s,1))
   assert.equal(store.read().queue.length,2)
